@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Montador A4 de Fotos — manter lotação + inverter página + cm</title>
+
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: #0f1220; color: #e8ebff; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Arial; }
+
+  /* ====== LAYOUT: SIDEBAR + MAIN ====== */
+  .layout { display: grid; grid-template-columns: 320px 1fr; min-height: 100vh; }
+  .sidebar {
+    position: sticky; top: 0; align-self: start; height: 100vh; overflow:auto; width: 500px;
+    background: #121633; border-right: 1px solid rgba(255,255,255,.08); padding: 16px;
+  }
+  .sidebar h1 { margin: 0 0 10px; font-size: 18px; letter-spacing:.2px; }
+  .controls { display: grid; gap: 10px; }
+  .control {
+    background: #0d1130; border: 1px solid rgba(255,255,255,.08);
+    padding: 10px; border-radius: 12px;
+  }
+  .control label { display:block; font-size: 12px; opacity:.85; margin-bottom:6px; }
+  .control input[type="number"],
+  .control select {
+    width: 100%; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid rgba(255,255,255,.15);
+    background: #0a0e26; color: #e8ebff; outline: none;
+  }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row input[type="checkbox"] { transform: scale(1.2); }
+
+  .btns { display:flex; gap:10px; align-items:center; flex-wrap: wrap; }
+  button {
+    padding: 10px 14px; border-radius: 12px; border: 1px solid transparent;
+    background: #5860ff; color: white; font-weight: 600; cursor: pointer;
+  }
+  button.secondary { background: #1a204f; border-color: rgba(255,255,255,.15); }
+  button.ghost { background: transparent; border-color: rgba(255,255,255,.25); }
+  button:disabled { opacity:.6; cursor:not-allowed; }
+  .hint { font-size: 12px; opacity: .75; }
+  .muted { opacity:.75; font-size:12px; }
+
+  .main { padding: 18px; }
+  .pages {
+    display: grid; gap: 18px; max-width: 800px; margin: 0 auto 40px;
+  }
+
+  /* ====== PÁGINA A4 ====== */
+  .page {
+    background: white; color: #111;
+    width: 210mm; height: 297mm;  /* retrato; JS troca p/ paisagem */
+    box-shadow: 0 10px 30px rgba(0,0,0,.3);
+    overflow: hidden; position: relative;
+  }
+
+  /* Conteúdo da página (pode ser invertido por toggle) */
+  .content-wrap {
+    width: 100%; height: 100%; position: relative;
+    transform-origin: center center;
+    transition: transform .2s ease;
+  }
+  .content-wrap.flipped { transform: rotate(180deg); }
+
+  /* Área útil controlada por CSS vars (margem/gap/tamanho) */
+  .content {
+    position: absolute; inset: 0;
+    padding: var(--margin-mm, 10mm);
+
+    display: grid;
+    grid-template-columns: repeat(var(--cols, 3), max-content);
+    grid-auto-rows: max-content;
+    gap: var(--gap-mm, 5mm);
+
+    justify-content: start;   /* alinha à ESQUERDA */
+    align-content: start;     /* alinha ao TOPO    */
+    justify-items: start;
+    align-items: start;
+  }
+
+  .cell {
+    width: var(--item-mm, 40mm);
+    height: var(--item-mm, 40mm);
+    position: relative;
+  }
+  .ph {
+    width: 100%; height: 100%; overflow: hidden;;
+  }
+  .ph.round { border-radius: 50%; }
+  .ph img { width: 100%; height: 100%; object-fit: cover; display:block; }
+
+  /* Badge inferior da página */
+  .badge {
+    position: absolute; right: 8px; bottom: 8px;
+    background: rgba(17,24,39,.75); color: white; font-size: 11px;
+    padding: 3px 8px; border-radius: 999px;
+  }
+
+  .empty {
+    max-width: 900px; margin: 20px auto; padding: 24px; text-align: center;
+    background: rgba(255,255,255,.03); border: 1px dashed rgba(255,255,255,.15); border-radius: 14px;
+  }
+
+  /* ====== IMPRESSÃO ====== */
+  @media print {
+    body { background: white; color: black; }
+    .sidebar { display: none !important; }
+    .layout { display: block; }
+    .main { padding: 0; }
+    .pages { gap: 0; max-width: none; margin: 0; }
+    .page { box-shadow: none; margin: 0; border-radius: 0; page-break-after: always; }
+    .badge { display: none !important; }
+  }
+  @page { size: A4; margin: 0; }
+</style>
+</head>
+<body>
+
+<div class="layout">
+  <!-- ====== SIDEBAR ====== -->
+  <aside class="sidebar">
+    <h1>Montador A4 de Fotos</h1>
+    <div class="controls">
+
+      <div class="control">
+        <label>Imagens (múltiplas)</label>
+        <input id="files" type="file" accept="image/*" multiple />
+        <div class="hint">Arraste e solte arquivos em qualquer lugar.</div>
+      </div>
+
+      <div class="control">
+        <label>Orientação</label>
+        <select id="orientation">
+          <option value="portrait">Retrato (210×297 mm)</option>
+          <option value="landscape">Paisagem (297×210 mm)</option>
+        </select>
+      </div>
+
+      <div class="control">
+        <label>Tamanho da imagem (<b>cm</b>)</label>
+        <input id="item" type="number" min="1" max="12" step="0.1" value="2.5" />
+        <div class="muted">Ex.: 2,5 cm = 2.5</div>
+      </div>
+
+      <div class="control">
+        <label>Espaçamento / gap (<b>cm</b>)</label>
+        <input id="gap" type="number" min="0" max="3" step="0.1" value="0.4" />
+      </div>
+
+      <div class="control">
+        <label>Margem da página (<b>cm</b>)</label>
+        <input id="margin" type="number" min="0" max="3" step="0.1" value="1.0" />
+      </div>
+
+      <div class="control">
+        <label>Forma</label>
+        <select id="shape">
+          <option value="square">Quadrado</option>
+          <option value="round">Redondo</option>
+        </select>
+      </div>
+
+      <div class="control">
+        <label>Cópias por imagem (iguais)</label>
+        <input id="copies" type="number" min="1" max="200" step="1" value="1" />
+        <label style="margin-top:10px;">Ordem</label>
+        <select id="order">
+          <option value="files">Agrupar por arquivo (AAAA BBBB)</option>
+          <option value="roundrobin">Intercalar (ABAB ABAB)</option>
+        </select>
+      </div>
+
+      <div class="control">
+        <div class="row">
+          <input type="checkbox" id="forceColsChk" />
+          <label for="forceColsChk" style="margin:0;">Fixar nº de colunas</label>
+        </div>
+        <input id="cols" type="number" min="1" value="7" title="Colunas (0 = auto)" />
+        <div class="hint">Para 2,5 cm em 7 colunas, comece assim.</div>
+      </div>
+
+      <div class="control">
+        <div class="row">
+          <input type="checkbox" id="lockCapacityChk" />
+          <label for="lockCapacityChk" style="margin:0;"><b>Manter quantidade por folha</b></label>
+        </div>
+        <div class="hint">Com isso ligado, aumentar o gap reduz o <i>tamanho</i> automaticamente para caber o mesmo nº (cols×rows).</div>
+      </div>
+
+      <div class="control">
+        <label>Ações</label>
+        <div class="btns">
+          <button id="layoutBtn" class="secondary" disabled>Gerar/Atualizar</button>
+          <button id="mirrorAllBtn" class="ghost" disabled>Espelhar imagens (↔)</button>
+          <button id="flipBtn" class="ghost" disabled>Inverter folha (180°)</button>
+          <button id="printBtn" disabled>Imprimir / PDF</button>
+          <button id="clearBtn" class="secondary">Limpar</button>
+        </div>
+        <div class="hint" style="margin-top:8px;">Carregue imagens, ajuste e clique em “Gerar/Atualizar”.</div>
+      </div>
+
+      <!-- <div class="control">
+        <label>Padrões</label>
+        <div class="btns">
+            <button id="2cm" class="secondary">2CM</button>
+            <button id="25cm" class="secondary">2.5CM</button>
+            <button id="3cm" class="secondary">3CM</button>
+            <button id="35cm" class="secondary">3.5CM</button>
+            <button id="4cm" class="secondary">4CM</button>
+            <button id="45cm" class="secondary">4.5CM</button>
+            <button id="5cm" class="secondary">5CM</button>
+            <button id="6cm" class="secondary">6CM</button>
+        </div>
+      </div> -->
+
+    </div>
+  </aside>
+
+  <!-- ====== MAIN ====== -->
+  <main class="main">
+    <div id="pages" class="pages">
+      <div class="empty">
+        <p><strong>Como usar:</strong></p>
+        <ol style="text-align:left; max-width:620px; margin:12px auto;">
+          <li>Carregue múltiplas imagens.</li>
+          <li>Defina <em>tamanho</em>, <em>gap</em> e <em>margem</em> em <b>centímetros</b>.</li>
+          <li>Se quiser 7 colunas, marque “Fixar nº de colunas = 7”.</li>
+          <li>Marque “<b>Manter quantidade por folha</b>” para que o item se ajuste quando o gap aumentar.</li>
+          <li>Use “<b>Espelhar imagens (↔)</b>” para espelhar todas de uma vez.</li>
+          <li>Use “<b>Inverter folha (180°)</b>” para virar todas as páginas.</li>
+          <li>Clique em <strong>Gerar/Atualizar</strong> e depois <strong>Imprimir / PDF</strong>.</li>
+        </ol>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+(() => {
+  const el = (q, root=document) => root.querySelector(q);
+  const pagesEl = el('#pages');
+  const filesInput = el('#files');
+  const layoutBtn = el('#layoutBtn');
+  const printBtn = el('#printBtn');
+  const clearBtn = el('#clearBtn');
+  const flipBtn = el('#flipBtn');
+  const mirrorAllBtn = el('#mirrorAllBtn');
+
+  const orientationSel = el('#orientation');
+  const itemInput = el('#item');     // cm
+  const gapInput = el('#gap');       // cm
+  const marginInput = el('#margin'); // cm
+  const shapeSel = el('#shape');
+  const copiesInput = el('#copies');
+  const orderSel = el('#order');
+  const forceColsChk = el('#forceColsChk');
+  const colsInput = el('#cols');
+  const lockCapacityChk = el('#lockCapacityChk');
+
+  let fileURLs = [];
+  let flipped = false;
+  let mirroredAll = false; // <<< novo estado global de espelhamento
+
+  // estado da "capacidade" travada
+  let lockedCols = null;
+  let lockedRows = null;
+
+  const cmToMm = (cm) => cm * 10;
+  const mm = (n) => `${n}mm`;
+  const clamp = (v, min, max) => (Number.isNaN(v) ? min : Math.max(min, Math.min(max, v)));
+  const debounce = (fn, t=150) => { let id; return (...a)=>{ clearTimeout(id); id=setTimeout(()=>fn(...a), t); }; };
+
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    filesInput.files = e.dataTransfer.files;
+    handleFilesChange();
+  });
+
+  filesInput.addEventListener('change', handleFilesChange);
+  function handleFilesChange() {
+    fileURLs.forEach(u => URL.revokeObjectURL(u));
+    fileURLs = [];
+    const files = [...(filesInput.files || [])].filter(f => f.type.startsWith('image/'));
+    if (!files.length) {
+      layoutBtn.disabled = true; printBtn.disabled = true; flipBtn.disabled = true; mirrorAllBtn.disabled = true;
+      pagesEl.innerHTML = `<div class="empty"><p>Selecione imagens para começar.</p></div>`;
+      return;
+    }
+    fileURLs = files.map(f => URL.createObjectURL(f));
+    layoutBtn.disabled = false; printBtn.disabled = false; flipBtn.disabled = false; mirrorAllBtn.disabled = false;
+    // ao carregar novas imagens, reset da trava de capacidade (e mantém estados globais)
+    lockedCols = null; lockedRows = null;
+    buildPages(true);
+  }
+
+  layoutBtn.addEventListener('click', () => buildPages(true));
+  printBtn.addEventListener('click', () => window.print());
+  clearBtn.addEventListener('click', () => {
+    fileURLs.forEach(u => URL.revokeObjectURL(u));
+    fileURLs = [];
+    filesInput.value = '';
+    pagesEl.innerHTML = `<div class="empty"><p>Limpo. Carregue novas imagens.</p></div>`;
+    layoutBtn.disabled = true; printBtn.disabled = true; flipBtn.disabled = true; mirrorAllBtn.disabled = true;
+    lockedCols = null; lockedRows = null; flipped = false; mirroredAll = false;
+  });
+
+  [orientationSel, itemInput, gapInput, marginInput, shapeSel, copiesInput, orderSel, forceColsChk, colsInput, lockCapacityChk]
+    .forEach(ctrl => ctrl.addEventListener('input', debounce(()=>buildPages(false), 120)));
+
+  // Botão inverter folha (rotaciona todas as páginas 180°)
+  flipBtn.addEventListener('click', () => {
+    flipped = !flipped;
+    document.querySelectorAll('.content-wrap').forEach(wrap => {
+      wrap.classList.toggle('flipped', flipped);
+    });
+  });
+
+  // <<< NOVO: botão para espelhar TODAS as imagens (flip horizontal)
+  mirrorAllBtn.addEventListener('click', () => {
+    mirroredAll = !mirroredAll;
+    applyMirrorToAll();
+    mirrorAllBtn.textContent = mirroredAll ? 'Desespelhar imagens (↔)' : 'Espelhar imagens (↔)';
+  });
+
+  function applyMirrorToAll() {
+    const imgs = document.querySelectorAll('.content img');
+    imgs.forEach(img => {
+      if (mirroredAll) {
+        img.dataset.mirrored = '1';
+        img.style.transform = 'scaleX(-1)';
+      } else {
+        img.dataset.mirrored = '0';
+        img.style.transform = '';
+      }
+    });
+  }
+
+  function buildPages(resetLockOnUserClick) {
+    if (!fileURLs.length) return;
+
+    const orientation = orientationSel.value; // portrait|landscape
+    // Entradas em CM:
+    let itemCM   = clamp(parseFloat(itemInput.value || '2.5'), 0.5, 12);
+    const gapCM    = clamp(parseFloat(gapInput.value || '0.4'), 0, 3);
+    const marginCM = clamp(parseFloat(marginInput.value || '1.0'), 0, 3);
+
+    // MM para cálculo preciso
+    let itemMM   = cmToMm(itemCM);
+    const gapMM    = cmToMm(gapCM);
+    const marginMM = cmToMm(marginCM);
+
+    const copies = clamp(parseInt(copiesInput.value || '1', 10), 1, 200);
+    const shape = shapeSel.value;
+    const order = orderSel.value;
+    const fixedCols = forceColsChk.checked;
+    const forcedCols = Math.max(0, parseInt(colsInput.value || '0', 10));
+    const lockCapacity = lockCapacityChk.checked;
+
+    // Página em mm
+    const pageW = (orientation === 'portrait') ? 210 : 297;
+    const pageH = (orientation === 'portrait') ? 297 : 210;
+
+    const usableW = pageW - 2*marginMM;
+    const usableH = pageH - 2*marginMM;
+
+    // 1) Calcular cols/rows padrão (sem trava) para referência
+    let colsAuto;
+    if (fixedCols && forcedCols > 0) {
+      colsAuto = forcedCols;
+    } else {
+      colsAuto = Math.max(1, Math.floor((usableW + gapMM) / (itemMM + gapMM)));
+    }
+    let rowsAuto = Math.max(1, Math.floor((usableH + gapMM) / (itemMM + gapMM)));
+
+    // 2) Trava de capacidade: define lockedCols/lockedRows na primeira vez
+    if (lockCapacity) {
+      if (resetLockOnUserClick || lockedCols === null || lockedRows === null) {
+        lockedCols = colsAuto;
+        lockedRows = rowsAuto;
+      }
+      // ajustar item para caber exatamente lockedCols/lockedRows com gap atual
+      const fitItemW = (usableW - gapMM * (lockedCols - 1)) / lockedCols;
+      const fitItemH = (usableH - gapMM * (lockedRows - 1)) / lockedRows;
+      const fitItem = Math.min(fitItemW, fitItemH);
+      // reduzir item para caber (nunca aumentar além do informado)
+      itemMM = Math.min(itemMM, fitItem);
+      itemCM = itemMM / 10;
+      // Atualiza UI do tamanho para refletir o ajuste
+      itemInput.value = (Math.round(itemCM * 10) / 10).toFixed(1);
+    } else {
+      // sem trava, esquecer lock
+      if (resetLockOnUserClick) { lockedCols = null; lockedRows = null; }
+    }
+
+    // 3) Com itemMM final, definir cols/rows a usar
+    let cols, rows;
+    if (lockCapacity) {
+      cols = lockedCols;
+      rows = lockedRows;
+    } else {
+      cols = colsAuto;
+      rows = rowsAuto;
+    }
+
+    const perPage = cols * rows;
+
+    // 4) Expandir conforme cópias
+    let expanded = [];
+    if (order === 'files') {
+      fileURLs.forEach(src => { for (let i=0;i<copies;i++) expanded.push(src); });
+    } else {
+      for (let i=0;i<copies;i++) { for (let src of fileURLs) expanded.push(src); }
+    }
+
+    // 5) Montar páginas
+    pagesEl.innerHTML = '';
+    let pageCount = Math.ceil(expanded.length / perPage) || 1;
+
+    for (let p=0; p<pageCount; p++) {
+      const start = p * perPage;
+      const end = start + perPage;
+      const slice = expanded.slice(start, end);
+
+      const page = document.createElement('div');
+      page.className = 'page';
+      page.style.width  = mm(pageW);
+      page.style.height = mm(pageH);
+
+      const wrap = document.createElement('div');
+      wrap.className = 'content-wrap';
+      if (flipped) wrap.classList.add('flipped');
+
+      const content = document.createElement('div');
+      content.className = 'content';
+      content.style.setProperty('--margin-mm', mm(marginMM));
+      content.style.setProperty('--gap-mm', mm(gapMM));
+      content.style.setProperty('--item-mm', mm(itemMM));
+      content.style.setProperty('--cols', cols);
+      content.style.setProperty('--radius', shape === 'round' ? '50%' : '16px');
+
+      slice.forEach(src => {
+        const cell = document.createElement('div');
+        cell.className = 'cell';
+        const ph = document.createElement('div');
+        ph.className = 'ph' + (shape === 'round' ? ' round' : '');
+        const img = document.createElement('img');
+        img.src = src;
+
+        // aplica espelhamento global se estiver ativo
+        if (mirroredAll) {
+          img.dataset.mirrored = '1';
+          img.style.transform = 'scaleX(-1)';
+        }
+
+        ph.appendChild(img);
+        cell.appendChild(ph);
+        content.appendChild(cell);
+      });
+
+      const badge = document.createElement('div');
+      badge.className = 'badge';
+      badge.textContent = `Página ${p+1} · ${slice.length}/${expanded.length} · ${cols}×${rows}${lockCapacity ? ' · lotação travada' : ''}`;
+
+      wrap.appendChild(content);
+      page.appendChild(wrap);
+      page.appendChild(badge);
+      pagesEl.appendChild(page);
+    }
+
+    // re-aplica espelhamento após render, para garantir em todos os casos
+    applyMirrorToAll();
+  }
+})();
+
+</script>
+</body>
+</html>
